@@ -1,0 +1,121 @@
+version: '3.8'
+services:
+  mysqldb:
+    deploy:
+      resources:
+        limits:
+          cpus: "1"
+          memory: "750m"
+    image: mysql:8.0.30
+    container_name: mysql-container
+    environment:
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD}
+      MYSQL_DATABASE: ${MYSQL_DATABASE}
+      MYSQL_USER: ${MYSQL_USER}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD}
+    volumes:
+      - mysql-db-data:/var/lib/mysql:rw
+      - ./db/prod:/docker-entrypoint-initdb.d:ro
+    restart: always
+    networks:
+      - private-internal-network
+    healthcheck:
+      test: mysql --user=${MYSQL_USER} --password=${MYSQL_PASSWORD} --execute="SHOW DATABASES;"
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+
+  prometheus:
+    image: docker.io/prom/prometheus:v3.10.0
+    container_name: prometheus-container
+    ports:
+      - "9090:9090"
+    command:
+      - --web.enable-remote-write-receiver
+      - --config.file=/etc/prometheus/prometheus.yml
+    volumes:
+      - ./monitoring/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    deploy:
+      resources:
+        limits:
+          cpus: "0.6"
+          memory: "160m"
+    networks:
+      - private-internal-network
+    restart: unless-stopped
+    healthcheck:
+      test: [ "CMD", "wget", "--quiet", "--tries=1", "--spider", "http://localhost:9090/-/healthy" ]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+
+  alloy:
+    image: docker.io/grafana/alloy:v1.14.0
+    container_name: alloy-container
+    environment:
+      MYSQL_ALLOY: ${MYSQL_ALLOY}
+      MYSQL_ALLOY_PASSWORD: ${MYSQL_ALLOY_PASSWORD}
+    deploy:
+      resources:
+        limits:
+          cpus: "0.6"
+          memory: "200m"
+    depends_on:
+      prometheus:
+        condition: service_healthy
+    command:
+      - run
+      - --server.http.listen-addr=0.0.0.0:12345
+      - --storage.path=/var/lib/alloy/data
+      - /etc/alloy
+    volumes:
+      - alloy_data:/var/lib/alloy/data:rw
+      - ./monitoring/alloy:/etc/alloy:ro
+    networks:
+      - private-internal-network
+    restart: unless-stopped
+
+  grafana:
+    image: docker.io/grafana/grafana-oss:12.4.0
+    container_name: grafana-container
+    environment:
+      - GF_SERVER_ROOT_URL=${GF_SERVER_ROOT_URL}
+      - GF_SECURITY_ADMIN_USER=${GF_SECURITY_ADMIN_USER}
+      - GF_SECURITY_ADMIN_PASSWORD=${GF_SECURITY_ADMIN_PASSWORD}
+    depends_on:
+      prometheus:
+        condition: service_healthy
+      loki:
+        condition: service_healthy
+      alloy:
+        condition: service_started
+    volumes:
+      - ./monitoring/grafana/provisioning/datasources:/etc/grafana/provisioning/datasources:ro
+      - ./monitoring/grafana/provisioning/dashboards:/etc/grafana/provisioning/dashboards:ro
+      - ./monitoring/grafana/dash-files:/var/lib/grafana/dashboards:ro
+    deploy:
+      resources:
+        limits:
+          cpus: "0.6"
+          memory: "160m"
+    networks:
+      - private-internal-network
+    restart: unless-stopped
+    healthcheck:
+      test: [ "CMD", "wget", "--quiet", "--tries=1", "--spider", "http://grafana-container:3000/api/health" ]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+
+networks:
+  private-internal-network:
+    driver: bridge
+volumes:
+  mysql-db-data:
+    name: mysql-db-data
+  alloy_data:
+    name: alloy_data
+    driver: local

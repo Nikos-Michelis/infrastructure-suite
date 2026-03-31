@@ -1,0 +1,60 @@
+version: '3.8'
+services:
+  nginx:
+    build: ./nginx
+    container_name: nginx-container
+    environment:
+      NGINX_PORT: ${NGINX_PORT}
+      NGINX_HTTPS_PORT: ${NGINX_HTTPS_PORT}
+      NGINX_SERVER_NAME: ${NGINX_SERVER_NAME}
+    depends_on:
+      grafana:
+        condition: service_healthy
+    volumes:
+      - ./nginx/conf/nginx.conf:/etc/nginx/templates/nginx.conf.template
+      - ./nginx/logs:/var/log/myapp:rw
+      - ./nginx/certbot/conf:/etc/letsencrypt
+      - ./nginx/certbot/www:/var/www/certbot
+    ports:
+      - "83:83"
+    deploy:
+      resources:
+        limits:
+          cpus: "1"
+          memory: "256m"
+    restart: unless-stopped
+    networks:
+      - private-internal-network
+    healthcheck:
+      test: [ "CMD-SHELL", "curl -f http://localhost:83/health | jq -e '.status == \"UP\"' || exit 1" ]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 40s
+
+  certbot:
+    image: certbot/certbot
+    container_name: certbot-container
+    depends_on:
+      nginx:
+        condition: service_healthy
+    volumes:
+      - ./nginx/certbot/conf:/etc/letsencrypt
+      - ./nginx/certbot/www:/var/www/certbot
+    deploy:
+      resources:
+        limits:
+          cpus: "0.6"
+          memory: "100m"
+    #command: certonly --webroot -w /var/www/certbot --keep-until-expiring --email ${CERTBOT_EMAIL} -d ${CERTBOT_DOMAIN_BACKEND} --agree-tos
+    #command: renew --dry-run
+    #command: renew --force-renewal
+    command: renew
+
+networks:
+  private-internal-network:
+    driver: bridge
+volumes:
+  alloy_data:
+    name: alloy_data
+    driver: local
